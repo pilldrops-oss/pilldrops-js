@@ -72,6 +72,10 @@ export interface CreateOptions {
   memMb?: number
   storageMb?: number
   timeout?: number
+  /** Vault secrets put in the sandbox's environment by name, e.g. ANTHROPIC_API_KEY for an agent template. */
+  secretRefs?: string[]
+  /** The autonomy posture an agent template starts in. */
+  agentMode?: AgentMode
   apiUrl?: string
   apiKey?: string
 }
@@ -131,6 +135,8 @@ export class Sandbox {
     if (opts.memMb) body.memory_mb = opts.memMb
     if (opts.storageMb) body.storage_mb = opts.storageMb
     if (opts.timeout) body.timeout = opts.timeout
+    if (opts.secretRefs?.length) body.secret_refs = opts.secretRefs
+    if (opts.agentMode) body.agent_mode = opts.agentMode
 
     const res = await fetch(`${base}/v1/sandboxes`, {
       method: 'POST',
@@ -252,6 +258,9 @@ export class Sandbox {
     })
   }
   async metrics(): Promise<any> { return (await this.req('GET', `/v1/sandboxes/${this.id}/metrics`)).json() }
+
+  /** The coding agent in this sandbox. Only sandboxes from an agent template have one. */
+  get agent(): Agent { return new Agent(this.id, { apiUrl: this.base, apiKey: this.key }) }
 
   async kill(): Promise<void> {
     try { await this.req('DELETE', `/v1/sandboxes/${this.id}`) } catch { /* best effort */ }
@@ -537,4 +546,207 @@ export function publicInvokeUrl(fn: Pick<FunctionInfo, 'public_id'> | string, ap
   const id = typeof fn === 'string' ? fn : fn.public_id
   if (!id) throw new Error('function is not public — update it with { public: true }')
   return `${apiUrl.replace(/\/+$/, '')}/v1/public/functions/${encodeURIComponent(id)}/invoke`
+}
+
+export type AgentMode = 'supervised' | 'guided' | 'autonomous'
+export type AgentTurnState = 'queued' | 'running' | 'awaiting_approval' | 'done' | 'failed' | 'interrupted'
+
+export interface AgentAskOptions {
+  /** `latest` (default), `new`, or a chat id from `chats()` to continue that chat. */
+  thread?: string
+  mode?: AgentMode
+  /** Jump the queue. */
+  priority?: boolean
+  /** false fails with a 409 instead of resuming a paused sandbox. */
+  wake?: boolean
+}
+
+export interface AgentTurnAccepted {
+  turn_id: string
+  state: AgentTurnState
+  /** Stream this turn with `events({ sinceSeq: seq })`. */
+  seq: number
+  woke_sandbox: boolean
+  stream: { sse: string }
+}
+
+export interface AgentTurn {
+  id: string
+  request: string
+  state: AgentTurnState
+  mode: string
+  thread?: string
+  /** The id of the turn that started this chat. */
+  chat?: string
+  queued_at: string
+  started_at?: string
+  ended_at?: string
+  exit_code?: number
+  error?: string
+  /** The agent's answer. */
+  response?: string
+  cost_usd?: number
+}
+
+/** One journal record. Readers should ignore types they do not know. */
+export interface AgentEvent {
+  seq: number
+  at: string
+  /** e.g. turn.started, turn.output, turn.finished, turn.failed, tool.started, approval.requested */
+  type: string
+  turn_id?: string
+  step?: number
+  /** For turn.output: `{ text, stream }`. */
+  payload?: any
+}
+
+export interface AgentChat {
+  /** Send as `thread` to continue the chat. */
+  id: string
+  title: string
+  turns: number
+  state: AgentTurnState
+  /** Absent when no turn reported a cost. */
+  cost_usd?: number
+  first_at: string
+  last_at: string
+  archived: boolean
+}
+
+export type AgentScope = 'agent:read' | 'agent:write' | 'agent:console' | 'agent:approve' | 'agent:files' | 'agent:admin'
+
+const finalTurnEvents = new Set(['turn.finished', 'turn.failed', 'turn.interrupted'])
+
+/** The agent API of one sandbox. Works with the org API key or an agent token from `createToken`. */
+export class Agent {
+  readonly sandboxId: string
+  private opts: ApiOptions
+
+  constructor(sandboxId: string, opts: ApiOptions = {}) {
+    this.sandboxId = sandboxId
+    this.opts = opts
+  }
+
+  private path(sub: string): string { return `/v1/sandboxes/${encodeURIComponent(this.sandboxId)}/agent${sub}` }
+
+  /**
+   * Queue a task and return at once. Use `run` to wait for the answer. Retries for up
+   * to `startupWaitMs` while a just-created agent is still starting.
+   */
+  async ask(message: string, opts: AgentAskOptions & { startupWaitMs?: number } = {}): Promise<AgentTurnAccepted> {
+    const { startupWaitMs = 60_000, ...body } = opts
+    const deadline = Date.now() + startupWaitMs
+    for (;;) {
+      try {
+        return await apiReq('POST', this.path('/turns'), this.opts, { message, ...body })
+      } catch (err) {
+        // A 503 agent_unreachable was never queued, so retrying cannot run the task twice.
+        const starting = err instanceof ApiError && err.status === 503 && err.body.includes('agent_unreachable')
+        if (!starting || Date.now() >= deadline) throw err
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+    }
+  }
+
+  /** Queue a task and wait for it to end, passing each piece of output to `onText`. */
+  async run(message: string, opts: AgentAskOptions & { startupWaitMs?: number; onText?: (text: string) => void } = {}): Promise<AgentTurn> {
+    const { onText, ...ask } = opts
+    const accepted = await this.ask(message, ask)
+    for await (const ev of this.events({ sinceSeq: accepted.seq })) {
+      if (ev.turn_id !== accepted.turn_id) continue
+      if (ev.type === 'turn.output' && typeof ev.payload?.text === 'string') onText?.(ev.payload.text)
+      if (finalTurnEvents.has(ev.type)) break
+    }
+    return this.turn(accepted.turn_id)
+  }
+
+  /**
+   * Live events after `sinceSeq` (0 replays everything kept). The stream does not end
+   * on its own: break out of the loop or abort `signal` to close it.
+   */
+  async *events(opts: { sinceSeq?: number; signal?: AbortSignal } = {}): AsyncGenerator<AgentEvent> {
+    const { base, key } = apiTarget(this.opts)
+    const path = `${this.path('/events')}?since_seq=${opts.sinceSeq ?? 0}`
+    const abort = new AbortController()
+    opts.signal?.addEventListener('abort', () => abort.abort(opts.signal?.reason), { once: true })
+    const res = await fetch(`${base}${path}`, {
+      headers: { Accept: 'text/event-stream', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      signal: abort.signal,
+    })
+    if (!res.ok) throw await apiError(res, (b) => `GET ${path} → ${res.status}: ${b.slice(0, 200)}`)
+    if (!res.body) throw new Error(`GET ${path} returned no stream`)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+        let end: number
+        while ((end = buf.indexOf('\n\n')) >= 0) {
+          const data = buf.slice(0, end).split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).replace(/^ /, ''))
+            .join('\n')
+          buf = buf.slice(end + 2)
+          if (data) yield JSON.parse(data)
+        }
+      }
+    } finally {
+      abort.abort()
+    }
+  }
+
+  async turn(turnId: string): Promise<AgentTurn> {
+    return apiReq('GET', this.path(`/turns/${encodeURIComponent(turnId)}`), this.opts)
+  }
+
+  /** Newest first. */
+  async turns(): Promise<AgentTurn[]> {
+    return (await apiReq('GET', this.path('/turns'), this.opts)).turns || []
+  }
+
+  /** Stop a running turn; output so far is kept. */
+  async interrupt(turnId: string, graceSeconds?: number): Promise<void> {
+    await apiReq('POST', this.path(`/turns/${encodeURIComponent(turnId)}/interrupt`), this.opts,
+      graceSeconds === undefined ? {} : { grace_seconds: graceSeconds })
+  }
+
+  /** Newest activity first, archived ones included. Answers without waking a paused sandbox. */
+  async chats(): Promise<AgentChat[]> {
+    return (await apiReq('GET', this.path('/chats'), this.opts)).chats || []
+  }
+
+  /** An empty title goes back to the chat's first message. */
+  async updateChat(chatId: string, changes: { title?: string; archived?: boolean }): Promise<AgentChat> {
+    return apiReq('PATCH', this.path(`/chats/${encodeURIComponent(chatId)}`), this.opts, changes)
+  }
+
+  /** `{ agent, session }`: which agent and whether it remembers chats, then session state, current turn and queue depth. */
+  async status(): Promise<any> {
+    return apiReq('GET', this.path('/status'), this.opts)
+  }
+
+  /** Pending and recent tool approvals (guided mode). A 501 ApiError means this agent cannot ask for approval. */
+  async approvals(): Promise<any> {
+    return apiReq('GET', this.path('/approvals'), this.opts)
+  }
+
+  /** Not answering before the timeout is a denial. `remember` wider than `once` covers the approval's whole signature. */
+  async decide(approvalId: string, decision: 'allow' | 'deny', remember?: 'once' | 'session' | 'sandbox'): Promise<any> {
+    return apiReq('POST', this.path(`/approvals/${encodeURIComponent(approvalId)}`), this.opts,
+      remember ? { decision, remember } : { decision })
+  }
+
+  /**
+   * A token for this sandbox only, to hand to a browser or a teammate instead of the
+   * org key. Needs the org key. `secret` is returned only here.
+   */
+  async createToken(scopes: AgentScope[], opts: { label?: string; ttlSeconds?: number } = {}): Promise<{ token: { id: string; secret: string; [field: string]: any } }> {
+    const body: Record<string, unknown> = { scopes }
+    if (opts.label) body.label = opts.label
+    if (opts.ttlSeconds) body.ttl_seconds = opts.ttlSeconds
+    return apiReq('POST', this.path('/tokens'), this.opts, body)
+  }
 }
