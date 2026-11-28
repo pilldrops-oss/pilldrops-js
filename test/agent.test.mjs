@@ -132,3 +132,10 @@ test('create sends the agent options', async () => {
   assert.deepEqual(calls[0].body, { template: 'claude', client: 'sdk', secret_refs: ['ANTHROPIC_API_KEY'], agent_mode: 'autonomous' })
   assert.equal(sb.agent.sandboxId, 'sb-2')
 })
+
+test('an agent token talks to the sandbox origin', async () => {
+  const origin = new Agent('sb-1', { apiUrl: 'https://agent-sb-1.example.app', apiKey: 'sfa_tok' })
+  const calls = fakeFetch({ chats: [] })
+  await origin.chats()
+  assert.deepEqual(calls[0], { url: 'https://agent-sb-1.example.app/v1/agent/chats', method: 'GET', body: undefined, auth: 'Bearer sfa_tok' })
+})

@@ -617,7 +617,10 @@ export type AgentScope = 'agent:read' | 'agent:write' | 'agent:console' | 'agent
 
 const finalTurnEvents = new Set(['turn.finished', 'turn.failed', 'turn.interrupted'])
 
-/** The agent API of one sandbox. Works with the org API key or an agent token from `createToken`. */
+/**
+ * The agent API of one sandbox. With an agent token from `createToken`, pass the
+ * sandbox's own origin as `apiUrl`: `https://agent-<sandbox id>.pilldrops.app`.
+ */
 export class Agent {
   readonly sandboxId: string
   private opts: ApiOptions
@@ -627,7 +630,11 @@ export class Agent {
     this.opts = opts
   }
 
-  private path(sub: string): string { return `/v1/sandboxes/${encodeURIComponent(this.sandboxId)}/agent${sub}` }
+  // An agent token is honoured only on the sandbox's own origin, where the host names the sandbox.
+  private path(sub: string): string {
+    if (apiTarget(this.opts).key.startsWith('sfa_')) return `/v1/agent${sub}`
+    return `/v1/sandboxes/${encodeURIComponent(this.sandboxId)}/agent${sub}`
+  }
 
   /**
    * Queue a task and return at once. Use `run` to wait for the answer. Retries for up
@@ -740,8 +747,8 @@ export class Agent {
   }
 
   /**
-   * A token for this sandbox only, to hand to a browser or a teammate instead of the
-   * org key. Needs the org key. `secret` is returned only here.
+   * A token for this sandbox only, to hand to a script, a CI job or a teammate instead
+   * of the org key. Needs the org key. `secret` is returned only here.
    */
   async createToken(scopes: AgentScope[], opts: { label?: string; ttlSeconds?: number } = {}): Promise<{ token: { id: string; secret: string; [field: string]: any } }> {
     const body: Record<string, unknown> = { scopes }
