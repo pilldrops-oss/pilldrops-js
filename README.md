@@ -53,6 +53,42 @@ console.log(app.url, app.host(3000))
 | `sb.metrics()` | resource use |
 | `buildImage(contextDir, tag)` | build a custom image from a Dockerfile; launch it with `Sandbox.create({ image })` |
 
+## Agents
+
+Sandboxes from an agent template (`claude`, `codex`, ...) run a coding agent you
+talk to in chats. This is enough to build your own chat or code-generation app.
+
+```ts
+import { Sandbox } from '@pilldrops/sdk'
+
+const sb = await Sandbox.create({ template: 'claude', secretRefs: ['ANTHROPIC_API_KEY'], agentMode: 'autonomous' })
+
+const turn = await sb.agent.run('write a fizzbuzz in fizz.py and run it', {
+  thread: 'new',
+  onText: (text) => process.stdout.write(text),       // live output
+})
+console.log(turn.state, turn.response, turn.cost_usd)
+
+await sb.agent.run('now make it go to 30', { thread: turn.chat })   // same chat, same memory
+console.log(await sb.agent.chats())                                   // title, turns, state, cost
+```
+
+`secretRefs` names vault secrets put in the sandbox's environment. Save your
+model key in the vault first.
+
+| | |
+|---|---|
+| `sb.agent.run(message, { thread?, mode?, priority?, wake?, onText? })` | queue a task, stream its output, resolve with the finished turn |
+| `sb.agent.ask(message, opts?)` | queue a task and return at once with `{ turn_id, seq }` |
+| `sb.agent.events({ sinceSeq?, signal? })` | async iterator of live events (`turn.output`, `turn.finished`, `tool.started`, `approval.requested`, ...); break or abort to close it |
+| `sb.agent.turn(id)` · `sb.agent.turns()` · `sb.agent.interrupt(id, graceSeconds?)` | one turn with its `response` and `cost_usd` · all, newest first · stop a running one |
+| `sb.agent.chats()` · `sb.agent.updateChat(id, { title?, archived? })` | chats, read without waking a paused sandbox · rename or archive |
+| `sb.agent.approvals()` · `sb.agent.decide(id, 'allow' \| 'deny', remember?)` | tool calls waiting for review in `guided` mode |
+| `sb.agent.status()` | `{ agent, session }`: the agent, then session state, current turn, queue depth |
+
+`thread` is `latest` (the default), `new`, or a chat id to continue that chat.
+`new Agent(sandboxId)` reaches an existing sandbox's agent without `Sandbox.connect`.
+
 ## Webhooks
 
 Get a signed POST when a sandbox in your org changes state. These take the org
