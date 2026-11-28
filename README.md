@@ -85,9 +85,23 @@ model key in the vault first.
 | `sb.agent.chats()` · `sb.agent.updateChat(id, { title?, archived? })` | chats, read without waking a paused sandbox · rename or archive |
 | `sb.agent.approvals()` · `sb.agent.decide(id, 'allow' \| 'deny', remember?)` | tool calls waiting for review in `guided` mode |
 | `sb.agent.status()` | `{ agent, session }`: the agent, then session state, current turn, queue depth |
+| `sb.agent.createToken(scopes, { label?, ttlSeconds? })` | a token for this sandbox only (`agent:read`, `agent:write`, `agent:approve`, ...); `token.secret` is returned once |
 
 `thread` is `latest` (the default), `new`, or a chat id to continue that chat.
 `new Agent(sandboxId)` reaches an existing sandbox's agent without `Sandbox.connect`.
+
+Give a script, a CI job or a teammate a token instead of your org key. A token
+works only on the sandbox's own origin:
+
+```ts
+const { token } = await sb.agent.createToken(['agent:read', 'agent:write'], { ttlSeconds: 3600 })
+const agent = new Agent(sb.id, { apiUrl: `https://agent-${sb.id}.pilldrops.app`, apiKey: token.secret })
+await agent.run('run the tests')
+```
+
+That origin answers browsers only from its own pages, so a web app keeps the
+key on its server; see the
+[agent chat example](https://github.com/pilldrops-oss/pilldrops-examples/tree/main/09-agent-chat).
 
 ## Webhooks
 
