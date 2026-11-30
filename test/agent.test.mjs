@@ -139,3 +139,14 @@ test('an agent token talks to the sandbox origin', async () => {
   await origin.chats()
   assert.deepEqual(calls[0], { url: 'https://agent-sb-1.example.app/v1/agent/chats', method: 'GET', body: undefined, auth: 'Bearer sfa_tok' })
 })
+
+test('a chat can start on a repo and become a pull request', async () => {
+  const base = 'http://api/v1/sandboxes/sb-1/agent'
+  let calls = fakeFetch({ turn_id: 't-1', state: 'queued', seq: 3 }, 202)
+  await agent.ask('fix the build', { thread: 'new', repo: 'https://github.com/acme/app', ref: 'main' })
+  assert.deepEqual(calls[0].body, { message: 'fix the build', thread: 'new', repo: 'https://github.com/acme/app', ref: 'main' })
+
+  calls = fakeFetch({ url: 'https://github.com/acme/app/pull/7', number: 7, branch: 'claude/fix-a1', base: 'main' }, 201)
+  assert.equal((await agent.pullRequest('t-1', { draft: true })).number, 7)
+  assert.deepEqual(calls[0], { url: `${base}/chats/t-1/pull-request`, method: 'POST', body: { draft: true }, auth: 'Bearer k' })
+})

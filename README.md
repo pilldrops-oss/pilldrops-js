@@ -78,17 +78,28 @@ model key in the vault first.
 
 | | |
 |---|---|
-| `sb.agent.run(message, { thread?, mode?, priority?, wake?, onText? })` | queue a task, stream its output, resolve with the finished turn |
+| `sb.agent.run(message, { thread?, mode?, priority?, wake?, repo?, ref?, onText? })` | queue a task, stream its output, resolve with the finished turn |
 | `sb.agent.ask(message, opts?)` | queue a task and return at once with `{ turn_id, seq }` |
 | `sb.agent.events({ sinceSeq?, signal? })` | async iterator of live events (`turn.output`, `turn.finished`, `tool.started`, `approval.requested`, ...); break or abort to close it |
 | `sb.agent.turn(id)` · `sb.agent.turns()` · `sb.agent.interrupt(id, graceSeconds?)` | one turn with its `response` and `cost_usd` · all, newest first · stop a running one |
 | `sb.agent.chats()` · `sb.agent.updateChat(id, { title?, archived? })` | chats, read without waking a paused sandbox · rename or archive |
+| `sb.agent.pullRequest(chatId, { title?, body?, draft? })` | for a chat started with `repo`: commit, push its branch, open a GitHub pull request; `{ url, number, branch, base }` |
 | `sb.agent.approvals()` · `sb.agent.decide(id, 'allow' \| 'deny', remember?)` | tool calls waiting for review in `guided` mode |
 | `sb.agent.status()` | `{ agent, session }`: the agent, then session state, current turn, queue depth |
 | `sb.agent.createToken(scopes, { label?, ttlSeconds? })` | a token for this sandbox only (`agent:read`, `agent:write`, `agent:approve`, ...); `token.secret` is returned once |
 
 `thread` is `latest` (the default), `new`, or a chat id to continue that chat.
 `new Agent(sandboxId)` reaches an existing sandbox's agent without `Sandbox.connect`.
+
+A chat can work on a repo. It gets its own clone on its own `claude/...` branch,
+and its changes can become a pull request. Set `GIT_TOKEN` in the sandbox, for
+example with `secretRefs: ['GIT_TOKEN']`:
+
+```ts
+const turn = await sb.agent.run('fix the failing test', { thread: 'new', repo: 'https://github.com/you/app' })
+const pr = await sb.agent.pullRequest(turn.chat!, { draft: true })
+console.log(pr.url)
+```
 
 Give a script, a CI job or a teammate a token instead of your org key. A token
 works only on the sandbox's own origin:
