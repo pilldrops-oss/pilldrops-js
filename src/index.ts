@@ -559,6 +559,13 @@ export interface AgentAskOptions {
   priority?: boolean
   /** false fails with a 409 instead of resuming a paused sandbox. */
   wake?: boolean
+  /**
+   * With `thread: 'new'`: clone this git URL for the chat, into its own folder on a new
+   * `claude/...` branch. Uses the sandbox's `GIT_TOKEN` when set.
+   */
+  repo?: string
+  /** Branch, tag or SHA to clone; the pull request targets it. */
+  ref?: string
 }
 
 export interface AgentTurnAccepted {
@@ -578,6 +585,8 @@ export interface AgentTurn {
   thread?: string
   /** The id of the turn that started this chat. */
   chat?: string
+  /** Where the chat runs: its own clone under /workspace when started with `repo`. */
+  work_dir?: string
   queued_at: string
   started_at?: string
   ended_at?: string
@@ -723,6 +732,14 @@ export class Agent {
   /** Newest activity first, archived ones included. Answers without waking a paused sandbox. */
   async chats(): Promise<AgentChat[]> {
     return (await apiReq('GET', this.path('/chats'), this.opts)).chats || []
+  }
+
+  /**
+   * For a chat started with `repo`: commit its changes, push its branch and open a
+   * GitHub pull request with the sandbox's `GIT_TOKEN`.
+   */
+  async pullRequest(chatId: string, opts: { title?: string; body?: string; draft?: boolean } = {}): Promise<{ url: string; number: number; branch: string; base: string }> {
+    return apiReq('POST', this.path(`/chats/${encodeURIComponent(chatId)}/pull-request`), this.opts, opts)
   }
 
   /** An empty title goes back to the chat's first message. */
