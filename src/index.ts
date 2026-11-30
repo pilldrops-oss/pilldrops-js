@@ -17,7 +17,7 @@
  *
  * Credentials resolve from (in order): explicit opts, PILLDROPS_API_URL/
  * PILLDROPS_API_KEY env (SANDFORGE_/E2B_/SANDBOX_ fallbacks), then
- * ~/.sandforge/config.json (written by `pilldrops login`).
+ * ~/.sandforge/config.json (written by `pilldrops login`); the URL defaults to https://pilldrops.com.
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -47,6 +47,8 @@ export interface Config {
   key: string
 }
 
+const DEFAULT_API_URL = 'https://pilldrops.com'
+
 export function config(): Config {
   const env = (n: string) => process.env[n] || ''
   let apiUrl = env('PILLDROPS_API_URL') || env('SANDFORGE_API_URL') || env('E2B_API_URL') || env('SANDBOX_API_URL')
@@ -59,7 +61,7 @@ export function config(): Config {
       key = key || c.key || ''
     } catch { /* not logged in — caller must pass creds */ }
   }
-  return { apiUrl: apiUrl.replace(/\/+$/, ''), key }
+  return { apiUrl: (apiUrl || DEFAULT_API_URL).replace(/\/+$/, ''), key }
 }
 
 export interface CreateOptions {
