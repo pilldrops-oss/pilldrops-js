@@ -50,9 +50,10 @@ console.log(app.url, app.host(3000))
 
 | | |
 |---|---|
-| `Sandbox.create({ template, image, start, ports, env, vcpu, memMb, storageMb, timeout })` | a new sandbox |
+| `Sandbox.create({ template, image, start, ports, env, vcpu, memMb, storageMb, timeout, public })` | a new sandbox; `public: true` opens its previews without a token |
 | `Sandbox.connect(id)` · `Sandbox.list()` | an existing one · all of them |
 | `sb.run(cmd, cwd?, timeout?)` · `sb.runCode(code, lang)` | `{ stdout, stderr, exitCode, truncated, ok }` |
+| `sb.runStream(cmd, { cwd?, timeout?, env?, onStdout?, onStderr? })` | the same result, with output passed to the callbacks as it is printed |
 | `sb.writeFile` · `sb.readFile` · `sb.upload(localDir, remoteDir)` | files and directories |
 | `sb.url` · `sb.host(port)` | preview URLs |
 | `sb.pause()` · `sb.resume()` · `sb.setTimeout(s)` · `sb.kill()` | lifecycle |

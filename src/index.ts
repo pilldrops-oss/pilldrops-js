@@ -78,8 +78,18 @@ export interface CreateOptions {
   secretRefs?: string[]
   /** The autonomy posture an agent template starts in. */
   agentMode?: AgentMode
+  /** Previews open without a token, so the URL can be shared or opened in any browser. */
+  public?: boolean
   apiUrl?: string
   apiKey?: string
+}
+
+export interface RunStreamOptions {
+  cwd?: string
+  timeout?: number
+  env?: Record<string, string>
+  onStdout?: (data: string) => void
+  onStderr?: (data: string) => void
 }
 
 export interface ExecResult {
@@ -141,6 +151,7 @@ export class Sandbox {
     if (opts.timeout) body.timeout = opts.timeout
     if (opts.secretRefs?.length) body.secret_refs = opts.secretRefs
     if (opts.agentMode) body.agent_mode = opts.agentMode
+    if (opts.public) body.public = true
 
     const res = await fetch(`${base}/v1/sandboxes`, {
       method: 'POST',
@@ -173,6 +184,41 @@ export class Sandbox {
       body: JSON.stringify(body),
     })
     return mkResult(await res.json())
+  }
+
+  /** Like run, but calls onStdout and onStderr with output as the command prints it. */
+  async runStream(cmd: string, opts: RunStreamOptions = {}): Promise<ExecResult> {
+    const body: Record<string, unknown> = { cmd, cwd: opts.cwd ?? '', timeout: opts.timeout ?? 60 }
+    if (opts.env && Object.keys(opts.env).length) body.env = opts.env
+    const res = await this.req('POST', `/v1/sandboxes/${this.id}/exec/stream`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const out = { stdout: '', stderr: '', exit_code: -1, truncated: false }
+    let pending = ''
+    const decoder = new TextDecoder()
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      pending += decoder.decode(chunk, { stream: true })
+      const events = pending.split('\n\n')
+      pending = events.pop()!
+      for (const event of events) {
+        if (!event.startsWith('data: ')) continue
+        const frame = JSON.parse(event.slice(6))
+        if (frame.type === 'stdout') {
+          out.stdout += frame.data
+          opts.onStdout?.(frame.data)
+        } else if (frame.type === 'stderr') {
+          out.stderr += frame.data
+          opts.onStderr?.(frame.data)
+        } else if (frame.type === 'exit') {
+          out.exit_code = frame.code
+          out.truncated = frame.truncated
+        } else if (frame.type === 'error') {
+          throw new Error(`exec failed: ${frame.error}`)
+        }
+      }
+    }
+    return mkResult(out)
   }
 
   /** Public preview URL for any guest port (E2B getHost parity). Multi-port
