@@ -116,6 +116,8 @@ export class Sandbox {
 
   /** Public preview URL for the app port (undefined until a port is published). */
   get url(): string | undefined { return this.info.url || this.info.app_url }
+  /** WebSocket URL for Chrome DevTools Protocol on `browser` sandboxes; it carries its own token. */
+  get cdpUrl(): string | undefined { return this.info.cdp_url }
   get template(): string { return this.info.template || '' }
   get status(): string { return this.info.status || this.info.state || '' }
 
